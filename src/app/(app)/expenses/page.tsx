@@ -52,6 +52,20 @@ export default function ExpensesPage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
 
+  useEffect(() => {
+    Promise.all([safeFetchJson("/api/auth/me"), safeFetchJson("/api/branches")]).then(([meData, bData]) => {
+      if (meData?.user) {
+        setActiveUser(meData.user);
+        if (meData.user.business) {
+          setBusinessInfo(meData.user.business);
+        }
+      }
+      if (bData?.branches) {
+        setBranches(bData.branches);
+      }
+    });
+  }, []);
+
   const loadExpenses = async (range = dateRange, start = startDate, end = endDate, branch = selectedBranchId) => {
     setLoading(true);
     try {
@@ -61,24 +75,11 @@ export default function ExpensesPage() {
       if (end) queryParams.set("endDate", end);
       if (branch && branch !== "ALL") queryParams.set("branchId", branch);
 
-      const [eData, meData, bData] = await Promise.all([
-        safeFetchJson(`/api/expenses?${queryParams.toString()}`),
-        safeFetchJson("/api/auth/me"),
-        safeFetchJson("/api/branches"),
-      ]);
+      const eData = await safeFetchJson(`/api/expenses?${queryParams.toString()}`);
 
       if (eData?.expenses) {
         setExpenses(eData.expenses);
         setTotalExpenseAmount(eData.totalExpenseAmount || 0);
-      }
-      if (meData?.user) {
-        setActiveUser(meData.user);
-        if (meData.user.business) {
-          setBusinessInfo(meData.user.business);
-        }
-      }
-      if (bData?.branches) {
-        setBranches(bData.branches);
       }
     } catch (e) {
       console.error(e);

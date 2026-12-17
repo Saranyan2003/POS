@@ -192,12 +192,7 @@ export async function GET(req: NextRequest) {
         break;
     }
 
-    // Count Total Matching Products
-    const totalProducts = await prisma.product.count({
-      where: whereClause,
-    });
-
-    // Query Paginated Products
+    // Query Products (if inStockOnly is requested, filter before paginating so page counts & sizes are accurate)
     const products = await prisma.product.findMany({
       where: whereClause,
       include: {
@@ -210,12 +205,11 @@ export async function GET(req: NextRequest) {
         },
       },
       orderBy,
-      skip,
-      take: limit,
+      ...(inStockOnly ? {} : { skip, take: limit }),
     });
 
     // Format Products for Public Consumer/Website Consumption
-    const formattedProducts = products
+    const allFormattedProducts = products
       .map((p) => {
         const totalStock = p.inventory.reduce((sum, inv) => sum + (inv.quantity || 0), 0);
         const unitLower = (p.unit || "pcs").toLowerCase().trim();
@@ -244,6 +238,14 @@ export async function GET(req: NextRequest) {
         };
       })
       .filter((p) => (inStockOnly ? p.inStock : true));
+
+    const totalProducts = inStockOnly
+      ? allFormattedProducts.length
+      : await prisma.product.count({ where: whereClause });
+
+    const formattedProducts = inStockOnly
+      ? allFormattedProducts.slice(skip, skip + limit)
+      : allFormattedProducts;
 
     // Calculate Pagination Metadata
     const totalPages = Math.max(1, Math.ceil(totalProducts / limit));

@@ -192,6 +192,14 @@ export async function DELETE(
       );
     }
 
+    const purchaseCount = await prisma.purchase.count({ where: { supplierId: id } });
+    if (purchaseCount > 0) {
+      return NextResponse.json(
+        { error: `Cannot remove supplier "${supplier.name}" — it has ${purchaseCount} purchase record(s). Remove those purchase orders first.` },
+        { status: 400 }
+      );
+    }
+
     await prisma.supplier.delete({
       where: { id },
     });

@@ -62,7 +62,7 @@ export class TenantService {
     }
 
     // Check permission if specified
-    if (requiredPermission && session.businessRole) {
+    if (requiredPermission) {
       const allowed = hasPermission(session.businessRole, requiredPermission);
       if (!allowed) {
         throw new Error("FORBIDDEN_PERMISSION_DENIED");

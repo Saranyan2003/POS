@@ -121,17 +121,37 @@ export async function POST(req: NextRequest) {
       initialStock = 0,
     } = body;
 
-    if (!name || sellingPrice === undefined) {
-      return NextResponse.json({ error: "Product name and selling price are required." }, { status: 400 });
+    const parsedSellingPrice = parseFloat(sellingPrice);
+    const parsedCostPrice = parseFloat(costPrice) || 0;
+    const parsedDiscountPrice = discountPrice ? parseFloat(discountPrice) : null;
+    const parsedMinStock = minStockLevel !== undefined && minStockLevel !== "" ? parseInt(minStockLevel, 10) : 5;
+    const parsedInitialStock = parseFloat(initialStock) || 0;
+
+    if (!name || sellingPrice === undefined || isNaN(parsedSellingPrice) || parsedSellingPrice < 0) {
+      return NextResponse.json({ error: "Product name and a valid non-negative selling price are required." }, { status: 400 });
+    }
+    if (parsedCostPrice < 0 || (parsedDiscountPrice !== null && parsedDiscountPrice < 0) || parsedInitialStock < 0) {
+      return NextResponse.json({ error: "Prices and initial stock cannot be negative." }, { status: 400 });
     }
 
-    // Check unique barcode / SKU within business if provided
-    if (barcode) {
+    const cleanSku = sku?.trim() || null;
+    const cleanBarcode = barcode?.trim() || null;
+
+    // Check unique barcode / SKU within business (across all records due to unique DB constraint)
+    if (cleanBarcode) {
       const existingBarcode = await prisma.product.findFirst({
-        where: { businessId, barcode, isActive: true },
+        where: { businessId, barcode: cleanBarcode },
       });
       if (existingBarcode) {
         return NextResponse.json({ error: "A product with this barcode already exists." }, { status: 400 });
+      }
+    }
+    if (cleanSku) {
+      const existingSku = await prisma.product.findFirst({
+        where: { businessId, sku: cleanSku },
+      });
+      if (existingSku) {
+        return NextResponse.json({ error: "A product with this SKU already exists." }, { status: 400 });
       }
     }
 
@@ -141,24 +161,28 @@ export async function POST(req: NextRequest) {
           businessId,
           categoryId: categoryId || null,
           supplierId: supplierId || null,
-          name,
-          sku: sku || null,
-          barcode: barcode || null,
+          name: name.trim(),
+          sku: cleanSku,
+          barcode: cleanBarcode,
           description: description || null,
-          costPrice: parseFloat(costPrice) || 0,
-          sellingPrice: parseFloat(sellingPrice),
-          discountPrice: discountPrice ? parseFloat(discountPrice) : null,
-          minStockLevel: parseInt(minStockLevel, 10) || 5,
+          costPrice: parsedCostPrice,
+          sellingPrice: parsedSellingPrice,
+          discountPrice: parsedDiscountPrice,
+          minStockLevel: isNaN(parsedMinStock) ? 5 : Math.max(0, parsedMinStock),
           unit,
         },
       });
 
-      if (branchId && initialStock > 0) {
+      if (branchId && parsedInitialStock > 0) {
+        const branch = await tx.branch.findUnique({ where: { id: branchId } });
+        if (!branch || branch.businessId !== businessId) {
+          throw new Error("Selected branch does not belong to this business.");
+        }
         await tx.inventory.create({
           data: {
             branchId,
             productId: prod.id,
-            quantity: parseFloat(initialStock),
+            quantity: parsedInitialStock,
           },
         });
 
@@ -167,8 +191,8 @@ export async function POST(req: NextRequest) {
             branchId,
             productId: prod.id,
             type: "PURCHASE_INWARD",
-            quantity: parseFloat(initialStock),
-            balanceAfter: parseFloat(initialStock),
+            quantity: parsedInitialStock,
+            balanceAfter: parsedInitialStock,
             notes: "Initial opening stock upon product creation",
           },
         });

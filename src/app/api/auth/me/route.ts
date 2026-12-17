@@ -12,14 +12,24 @@ export async function GET() {
 
   let entitlements = null;
   let branches: any[] = [];
+  let businessDetails: { defaultTaxRate?: number; phone?: string | null; address?: string | null } | null = null;
 
   if (session.businessId) {
     try {
-      entitlements = await SubscriptionService.getBusinessEntitlements(session.businessId);
-      branches = await prisma.branch.findMany({
-        where: { businessId: session.businessId, isActive: true },
-        select: { id: true, name: true, code: true, isDefault: true },
-      });
+      const [ent, br, biz] = await Promise.all([
+        SubscriptionService.getBusinessEntitlements(session.businessId),
+        prisma.branch.findMany({
+          where: { businessId: session.businessId, isActive: true },
+          select: { id: true, name: true, code: true, isDefault: true },
+        }),
+        prisma.business.findUnique({
+          where: { id: session.businessId },
+          select: { defaultTaxRate: true, phone: true, address: true },
+        }),
+      ]);
+      entitlements = ent;
+      branches = br;
+      businessDetails = biz;
     } catch (e) {
       console.error("Error fetching business entitlements:", e);
     }
@@ -43,6 +53,9 @@ export async function GET() {
             id: session.businessId,
             name: session.businessName,
             businessType: session.businessType,
+            defaultTaxRate: businessDetails?.defaultTaxRate ?? 0,
+            phone: businessDetails?.phone ?? "",
+            address: businessDetails?.address ?? "",
           }
         : null,
     },

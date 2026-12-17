@@ -55,16 +55,19 @@ export class SubscriptionService {
     const currentSubscription = business.subscriptions[0];
     const plan = currentSubscription?.plan;
 
-    // No limitations - all features and resources unlimited
+    const safeInt = (value: number | undefined | null): number =>
+      value === undefined || value === null ? 999999 : value;
+
+    // Real plan limits from the subscribed plan (or unlimited if no plan)
     const limits: PlanLimits = {
-      maxProducts: 999999,
-      maxEmployees: 999999,
-      maxBranches: 999999,
-      maxMonthlyInvoices: 999999,
-      hasAdvancedReports: true,
-      hasBarcodePrinting: true,
-      hasMultiBranch: true,
-      hasWhatsAppAlerts: true,
+      maxProducts: safeInt(plan?.maxProducts),
+      maxEmployees: safeInt(plan?.maxEmployees),
+      maxBranches: safeInt(plan?.maxBranches),
+      maxMonthlyInvoices: safeInt(plan?.maxMonthlyInvoices),
+      hasAdvancedReports: plan?.hasAdvancedReports ?? true,
+      hasBarcodePrinting: plan?.hasBarcodePrinting ?? true,
+      hasMultiBranch: plan?.hasMultiBranch ?? true,
+      hasWhatsAppAlerts: plan?.hasWhatsAppAlerts ?? true,
     };
 
     // Calculate monthly invoices in the current calendar month
@@ -101,23 +104,50 @@ export class SubscriptionService {
   }
 
   /**
-   * Checks if adding products is allowed - Always allowed with no limitations
+   * Checks if adding a product is allowed under the current plan
    */
-  static async checkCanAddProduct(_businessId: string): Promise<{ allowed: boolean; reason?: string }> {
+  static async checkCanAddProduct(businessId: string): Promise<{ allowed: boolean; reason?: string }> {
+    const entitlements = await SubscriptionService.getBusinessEntitlements(businessId);
+    if (entitlements.currentUsage.productsCount >= entitlements.limits.maxProducts) {
+      return {
+        allowed: false,
+        reason: `Product limit reached (${entitlements.limits.maxProducts}). Upgrade your plan to add more products.`,
+      };
+    }
     return { allowed: true };
   }
 
   /**
-   * Checks if adding staff is allowed - Always allowed with no limitations
+   * Checks if adding staff is allowed under the current plan
    */
-  static async checkCanAddEmployee(_businessId: string): Promise<{ allowed: boolean; reason?: string }> {
+  static async checkCanAddEmployee(businessId: string): Promise<{ allowed: boolean; reason?: string }> {
+    const entitlements = await SubscriptionService.getBusinessEntitlements(businessId);
+    if (entitlements.currentUsage.employeesCount >= entitlements.limits.maxEmployees) {
+      return {
+        allowed: false,
+        reason: `Employee limit reached (${entitlements.limits.maxEmployees}). Upgrade your plan to add more staff.`,
+      };
+    }
     return { allowed: true };
   }
 
   /**
-   * Checks if adding branch is allowed - Always allowed with no limitations
+   * Checks if adding a branch is allowed under the current plan
    */
-  static async checkCanAddBranch(_businessId: string): Promise<{ allowed: boolean; reason?: string }> {
+  static async checkCanAddBranch(businessId: string): Promise<{ allowed: boolean; reason?: string }> {
+    const entitlements = await SubscriptionService.getBusinessEntitlements(businessId);
+    if (entitlements.currentUsage.branchesCount >= entitlements.limits.maxBranches) {
+      return {
+        allowed: false,
+        reason: `Branch limit reached (${entitlements.limits.maxBranches}). Upgrade your plan to add more branches.`,
+      };
+    }
+    if (!entitlements.limits.hasMultiBranch && entitlements.currentUsage.branchesCount >= 1) {
+      return {
+        allowed: false,
+        reason: "Your plan does not support multiple branches.",
+      };
+    }
     return { allowed: true };
   }
 }

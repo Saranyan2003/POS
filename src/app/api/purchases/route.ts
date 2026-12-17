@@ -92,8 +92,8 @@ export async function POST(req: NextRequest) {
     }
 
     const purchase = await prisma.$transaction(async (tx) => {
-      // Verify all products belong to business
-      const productIds = items.map((i: any) => i.productId);
+      // Verify all products belong to business (deduplicate in case same product appears on multiple lines)
+      const productIds = Array.from(new Set<string>(items.map((i: any) => i.productId)));
       const dbProducts = await tx.product.findMany({
         where: { id: { in: productIds }, businessId, isActive: true },
       });
@@ -230,7 +230,29 @@ export async function DELETE(req: NextRequest) {
     }
 
     await prisma.$transaction(async (tx) => {
-      // 1. Deduct the inward stock quantities from branch inventory
+      // 1. Pre-validate aggregated quantities per product before deducting
+      const totalByProduct = new Map<string, number>();
+      for (const item of purchase.items) {
+        totalByProduct.set(item.productId, (totalByProduct.get(item.productId) || 0) + item.quantity);
+      }
+      for (const [productId, totalQty] of totalByProduct.entries()) {
+        const inv = await tx.inventory.findUnique({
+          where: {
+            branchId_productId: {
+              branchId: purchase.branchId || branchId!,
+              productId,
+            },
+          },
+        });
+        const currentQty = inv?.quantity ?? 0;
+        if (currentQty < totalQty) {
+          throw new Error(
+            `Cannot remove purchase: ${totalQty} units of product ${productId} were already resold (only ${currentQty} remain in stock).`
+          );
+        }
+      }
+
+      // Deduct the inward stock quantities from branch inventory
       for (const item of purchase.items) {
         const inv = await tx.inventory.findUnique({
           where: {
@@ -242,7 +264,7 @@ export async function DELETE(req: NextRequest) {
         });
 
         const currentQty = inv?.quantity ?? 0;
-        const newQty = Math.max(0, currentQty - item.quantity);
+        const newQty = currentQty - item.quantity;
 
         if (inv) {
           await tx.inventory.update({

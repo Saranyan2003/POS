@@ -29,11 +29,12 @@ export function calculateLineTotal(
   const d = new Decimal(discount || 0);
 
   const subtotal = q.times(p);
-  const total = subtotal.minus(d).greaterThan(0) ? subtotal.minus(d) : new Decimal(0);
+  const discountAmount = d.times(q);
+  const total = subtotal.minus(discountAmount).greaterThan(0) ? subtotal.minus(discountAmount) : new Decimal(0);
 
   return {
     subtotal: subtotal.toNumber(),
-    discountAmount: d.toNumber(),
+    discountAmount: discountAmount.toNumber(),
     total: total.toNumber(),
   };
 }
@@ -68,7 +69,7 @@ export function calculateOrderTotals(
 
     const lineSubtotal = q.times(p);
     subtotalDec = subtotalDec.plus(lineSubtotal);
-    itemsDiscountDec = itemsDiscountDec.plus(d);
+    itemsDiscountDec = itemsDiscountDec.plus(d.times(q));
     totalCostDec = totalCostDec.plus(q.times(c));
   }
 

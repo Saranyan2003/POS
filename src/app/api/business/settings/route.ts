@@ -52,7 +52,9 @@ export async function PATCH(req: NextRequest) {
         address: address !== undefined ? (address ? address.trim() : null) : undefined,
         city: city !== undefined ? (city ? city.trim() : null) : undefined,
         taxNumber: taxNumber !== undefined ? (taxNumber ? taxNumber.trim() : null) : undefined,
-        defaultTaxRate: defaultTaxRate !== undefined ? parseFloat(defaultTaxRate) : undefined,
+        defaultTaxRate: defaultTaxRate !== undefined
+          ? (() => { const v = parseFloat(defaultTaxRate); return Number.isNaN(v) ? undefined : v })()
+          : undefined,
         receiptHeader: receiptHeader !== undefined ? receiptHeader : undefined,
         receiptFooter: receiptFooter !== undefined ? receiptFooter : undefined,
       },

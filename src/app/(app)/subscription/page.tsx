@@ -11,6 +11,7 @@ export default function SubscriptionPage() {
   const [entitlements, setEntitlements] = useState<any>(null);
   const [businessName, setBusinessName] = useState<string>("My Business");
   const [loading, setLoading] = useState(true);
+  const [modalOpen, setModalOpen] = useState(false);
 
   useEffect(() => {
     safeFetchJson("/api/auth/me").then((d) => {
@@ -28,7 +29,6 @@ export default function SubscriptionPage() {
     );
   }
 
-  const [modalOpen, setModalOpen] = useState(false);
   const usage = entitlements?.currentUsage || {};
   const whatsappSalesNumber = "94704022301";
 

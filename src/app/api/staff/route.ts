@@ -83,7 +83,21 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Staff name, phone, and role are required." }, { status: 400 });
     }
 
+    const allowedRoles = ["MANAGER", "CASHIER", "INVENTORY_MANAGER", "BUSINESS_OWNER"];
+    if (!allowedRoles.includes(role)) {
+      return NextResponse.json({ error: "Invalid staff role specified." }, { status: 400 });
+    }
+
     const targetBranchId = assignedBranchId || branchId;
+    if (targetBranchId) {
+      const branchExists = await prisma.branch.findFirst({
+        where: { id: targetBranchId, businessId, isActive: true },
+        select: { id: true },
+      });
+      if (!branchExists) {
+        return NextResponse.json({ error: "Selected branch does not belong to this business." }, { status: 400 });
+      }
+    }
 
     // Generate unique EMP-XXXXX login ID and temporary password
     const loginId = await generateEmployeeLoginId();

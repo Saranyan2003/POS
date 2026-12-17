@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Boxes,
   Sliders,
@@ -124,8 +124,14 @@ export default function InventoryPage() {
     };
   }, []);
 
+  const hasMountedRef = useRef(false);
+
   // Filter products when search query changes (debounced by 250ms)
   useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
     const fetchFilteredProducts = async () => {
       try {
         const pRes = await safeFetchJson(`/api/products?search=${encodeURIComponent(debouncedSearch)}`);

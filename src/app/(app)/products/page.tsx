@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Package,
   Plus,
@@ -163,8 +163,14 @@ export default function ProductsPage() {
     };
   }, []);
 
+  const hasMountedRef = useRef(false);
+
   // Filter products when search or category changes (debounced by 250ms)
   useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
     fetchProducts(debouncedSearch, selectedCategory);
   }, [debouncedSearch, selectedCategory]);
 

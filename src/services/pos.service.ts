@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { calculateOrderTotals } from "@/lib/currency";
+import { SubscriptionService } from "./subscription.service";
 import { AuditService } from "./audit.service";
 
 export interface CheckoutItemInput {
@@ -71,17 +72,44 @@ export class POSService {
       throw new Error("Payment information is required to complete sale");
     }
 
-    // Validate Item quantities
+    // Validate Item quantities & discounts
     for (const item of input.items) {
       if (!item.productId) {
         throw new Error("Invalid item: product ID missing");
       }
-      if (typeof item.quantity !== "number" || item.quantity <= 0) {
+      if (typeof item.quantity !== "number" || !Number.isFinite(item.quantity) || item.quantity <= 0) {
         throw new Error("Item quantity must be greater than zero");
       }
-      if (typeof item.unitPrice !== "number" || item.unitPrice < 0) {
+      if (typeof item.unitPrice !== "number" || !Number.isFinite(item.unitPrice) || item.unitPrice < 0) {
         throw new Error("Item unit price cannot be negative");
       }
+      if (item.discount !== undefined && (typeof item.discount !== "number" || !Number.isFinite(item.discount) || item.discount < 0)) {
+        throw new Error("Item discount cannot be negative");
+      }
+    }
+
+    if (input.orderDiscount !== undefined && (typeof input.orderDiscount !== "number" || !Number.isFinite(input.orderDiscount) || input.orderDiscount < 0)) {
+      throw new Error("Order discount cannot be negative");
+    }
+    if (input.taxRatePercent !== undefined && (typeof input.taxRatePercent !== "number" || !Number.isFinite(input.taxRatePercent) || input.taxRatePercent < 0)) {
+      throw new Error("Tax rate cannot be negative");
+    }
+    for (const p of input.payments) {
+      const amt = parseFloat(p.amount as any);
+      if (isNaN(amt) || !Number.isFinite(amt) || amt < 0) {
+        throw new Error("Payment amount cannot be negative");
+      }
+    }
+
+    // Check monthly invoice limit against the business plan
+    const entitlements = await SubscriptionService.getBusinessEntitlements(input.businessId);
+    if (
+      entitlements.limits.maxMonthlyInvoices < 999999 &&
+      entitlements.currentUsage.monthlyInvoicesCount >= entitlements.limits.maxMonthlyInvoices
+    ) {
+      throw new Error(
+        `Monthly invoice limit reached (${entitlements.limits.maxMonthlyInvoices}). Upgrade your plan to process more sales.`
+      );
     }
 
     // Check Credit Payment Condition:
@@ -95,8 +123,12 @@ export class POSService {
       }
     }
 
-    // Run within a Prisma transaction
-    return await prisma.$transaction(async (tx) => {
+    // Run within a Prisma transaction with retry on unique-constraint collisions
+    // (e.g. two concurrent checkouts generating the same invoice number).
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        return await prisma.$transaction(async (tx) => {
       // 1. Verify Customer exists and belongs to this business if provided
       let customerRecord = null;
       if (input.customerId) {
@@ -108,8 +140,8 @@ export class POSService {
         }
       }
 
-      // 2. Fetch product details and check stock
-      const productIds = input.items.map((i) => i.productId);
+      // 2. Fetch product details and check stock (deduplicate productIds in case of multiple lines for same product)
+      const productIds = Array.from(new Set(input.items.map((i) => i.productId)));
       const products = await tx.product.findMany({
         where: {
           id: { in: productIds },
@@ -127,18 +159,34 @@ export class POSService {
         throw new Error("One or more items in the cart are invalid or inactive");
       }
 
+      // Lock branch inventory rows for all cart products so concurrent checkouts
+      // cannot both pass the stock check and oversell the same unit (MySQL REPEATABLE READ).
+      if (productIds.length > 0) {
+        await tx.$queryRawUnsafe(
+          `SELECT id FROM Inventory WHERE branchId = ? AND productId IN (${productIds.map(() => "?").join(", ")}) FOR UPDATE`,
+          input.branchId,
+          ...productIds
+        );
+      }
+
+      // Aggregate requested quantities per productId so duplicate lines cannot bypass stock limits
+      const requestedQtyByProduct = new Map<string, number>();
+      for (const item of input.items) {
+        requestedQtyByProduct.set(item.productId, (requestedQtyByProduct.get(item.productId) || 0) + item.quantity);
+      }
+
       // STRICT INVENTORY CHECK: Prevent selling when requested quantity exceeds available branch stock
       // Services (Haircuts, Sessions) and Made-to-Order food (Kottu, Fresh Tea) are always fulfilled on demand
-      for (const item of input.items) {
-        const prod = products.find((p) => p.id === item.productId)!;
+      for (const [productId, totalRequestedQty] of requestedQtyByProduct.entries()) {
+        const prod = products.find((p) => p.id === productId)!;
         const unitLower = (prod.unit || "pcs").toLowerCase().trim();
         const isService = unitLower === "service" || unitLower === "session" || unitLower === "treatment" || unitLower === "hour" || unitLower === "job";
         const isMadeToOrder = isService || unitLower === "portion" || unitLower === "plate" || unitLower === "cup" || unitLower === "glass";
         const availableStock = prod.inventory[0]?.quantity ?? 0;
 
-        if (!isService && !isMadeToOrder && availableStock < item.quantity) {
+        if (!isService && !isMadeToOrder && availableStock < totalRequestedQty) {
           throw new Error(
-            `Insufficient stock for "${prod.name}". Available: ${availableStock} ${prod.unit || "pcs"}, Requested: ${item.quantity} ${prod.unit || "pcs"}. Sales cannot exceed available stock.`
+            `Insufficient stock for "${prod.name}". Available: ${availableStock} ${prod.unit || "pcs"}, Requested: ${totalRequestedQty} ${prod.unit || "pcs"}. Sales cannot exceed available stock.`
           );
         }
       }
@@ -199,7 +247,8 @@ export class POSService {
         const prod = products.find((p) => p.id === item.productId)!;
         const unitLower = (prod.unit || "pcs").toLowerCase().trim();
         const isService = unitLower === "service" || unitLower === "session" || unitLower === "treatment" || unitLower === "hour" || unitLower === "job";
-        const lineTotal = item.quantity * item.unitPrice - (item.discount || 0);
+        const isMadeToOrder = isService || unitLower === "portion" || unitLower === "plate" || unitLower === "cup" || unitLower === "glass";
+        const lineTotal = item.quantity * item.unitPrice - (item.discount || 0) * item.quantity;
 
         await tx.saleItem.create({
           data: {
@@ -214,8 +263,8 @@ export class POSService {
           },
         });
 
-        // Only update physical branch inventory for physical retail items, not labor services
-        if (!isService) {
+        // Only update physical branch inventory for physical retail items, not labor services or made-to-order items
+        if (!isService && !isMadeToOrder) {
           const existingInv = await tx.inventory.findUnique({
             where: {
               branchId_productId: {
@@ -297,8 +346,15 @@ export class POSService {
         tax: totals.taxAmount,
         createdAt: sale.createdAt,
       };
-    });
+      });
+    } catch (e: any) {
+      lastError = e;
+      if (e?.code === "P2002") continue;
+      throw e;
+    }
   }
+  throw lastError;
+}
 
   /**
    * Holds a pending cart for later checkout
@@ -311,8 +367,15 @@ export class POSService {
     items: CheckoutItemInput[];
     holdNote?: string;
   }) {
-    const invoiceNumber = `HOLD-${Date.now().toString().slice(-6)}`;
+    const invoiceNumber = `HOLD-${Date.now().toString().slice(-6)}-${Math.floor(1000 + Math.random() * 9000)}`;
     const subtotal = input.items.reduce((s, i) => s + i.quantity * i.unitPrice, 0);
+
+    const productIds = Array.from(new Set(input.items.map((i) => i.productId)));
+    const products = await prisma.product.findMany({
+      where: { id: { in: productIds }, businessId: input.businessId },
+      select: { id: true, name: true, costPrice: true },
+    });
+    const productMap = new Map(products.map((p) => [p.id, p]));
 
     return await prisma.sale.create({
       data: {
@@ -326,13 +389,18 @@ export class POSService {
         status: "HELD",
         holdNote: input.holdNote || "Held Cart",
         items: {
-          create: input.items.map((i) => ({
-            productId: i.productId,
-            productName: "Held Item",
-            quantity: i.quantity,
-            unitPrice: i.unitPrice,
-            total: i.quantity * i.unitPrice,
-          })),
+          create: input.items.map((i) => {
+            const prod = productMap.get(i.productId);
+            return {
+              productId: i.productId,
+              productName: prod?.name || "Held Item",
+              quantity: i.quantity,
+              unitPrice: i.unitPrice,
+              unitCost: prod?.costPrice || 0,
+              discount: i.discount || 0,
+              total: Math.max(0, i.quantity * i.unitPrice - (i.discount || 0) * i.quantity),
+            };
+          }),
         },
       },
     });
@@ -356,6 +424,7 @@ export class POSService {
           items: true,
           payments: true,
           customer: true,
+          returns: { include: { items: true } },
         },
       });
 
@@ -363,12 +432,48 @@ export class POSService {
         throw new Error("Sale record not found");
       }
 
+      if (sale.branchId !== input.branchId) {
+        throw new Error("This sale does not belong to the active branch.");
+      }
+
+      if (sale.status === "VOIDED") {
+        throw new Error("This sale invoice has been voided and cannot be returned.");
+      }
+
+      if (sale.status === "HELD" || sale.status === "CANCELLED") {
+        throw new Error(`Cannot process a return on a ${sale.status.toLowerCase()} order.`);
+      }
+
       if (sale.status === "REFUNDED") {
         throw new Error("This sale invoice has already been fully refunded.");
       }
 
+      // Validate return quantities against what was originally sold (minus already-returned)
+      for (const item of input.items) {
+        const saleItem = sale.items.find((i) => i.productId === item.productId);
+        if (!saleItem) {
+          throw new Error(`Product ${item.productId} was not part of this sale.`);
+        }
+        if (typeof item.refundPrice !== "number" || !Number.isFinite(item.refundPrice) || item.refundPrice < 0) {
+          throw new Error("Refund price cannot be negative.");
+        }
+        const alreadyReturned = sale.returns
+          .flatMap((r) => r.items)
+          .filter((ri) => ri.productId === item.productId)
+          .reduce((sum, ri) => sum + ri.quantity, 0);
+        const returnable = saleItem.quantity - alreadyReturned;
+        if (item.quantity <= 0) {
+          throw new Error("Return quantity must be greater than zero.");
+        }
+        if (item.quantity > returnable) {
+          throw new Error(
+            `Cannot return ${item.quantity} of "${saleItem.productName}": only ${returnable} unit(s) eligible for return.`
+          );
+        }
+      }
+
       const totalRefund = input.items.reduce((sum, item) => sum + item.quantity * item.refundPrice, 0);
-      const returnNumber = `RET-${Date.now().toString().slice(-6)}`;
+      const returnNumber = `RET-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
 
       const returnRecord = await tx.return.create({
         data: {
@@ -387,8 +492,19 @@ export class POSService {
         },
       });
 
-      // 1. Restore stock for each returned item
+      // 1. Restore stock for each returned physical item (skip services & made-to-order)
+      const returnedProducts = await tx.product.findMany({
+        where: { id: { in: input.items.map((i) => i.productId) } },
+        select: { id: true, unit: true },
+      });
+      const returnedUnitMap = new Map(returnedProducts.map((p) => [p.id, (p.unit || "pcs").toLowerCase().trim()]));
+
       for (const item of input.items) {
+        const unitLower = returnedUnitMap.get(item.productId) || "pcs";
+        const isService = unitLower === "service" || unitLower === "session" || unitLower === "treatment" || unitLower === "hour" || unitLower === "job";
+        const isMadeToOrder = isService || unitLower === "portion" || unitLower === "plate" || unitLower === "cup" || unitLower === "glass";
+        if (isService || isMadeToOrder) continue;
+
         const inv = await tx.inventory.findUnique({
           where: {
             branchId_productId: {
@@ -453,10 +569,23 @@ export class POSService {
         });
       }
 
-      // 3. Update sale status to REFUNDED
+      // 3. Update sale status — full or partial refund (accounting for previous partial returns)
+      const previousRefundTotal = sale.returns.reduce((sum, r) => sum + r.refundAmount, 0);
+      const cumulativeRefund = previousRefundTotal + totalRefund;
+      const allItemsReturned = sale.items.every((si) => {
+        const prevReturned = sale.returns
+          .flatMap((r) => r.items)
+          .filter((ri) => ri.productId === si.productId)
+          .reduce((s, ri) => s + ri.quantity, 0);
+        const nowReturned = input.items
+          .filter((ni) => ni.productId === si.productId)
+          .reduce((s, ni) => s + ni.quantity, 0);
+        return prevReturned + nowReturned >= si.quantity;
+      });
+
       await tx.sale.update({
         where: { id: sale.id },
-        data: { status: "REFUNDED" },
+        data: { status: cumulativeRefund >= sale.total - 0.01 || allItemsReturned ? "REFUNDED" : "PARTIALLY_REFUNDED" },
       });
 
       return returnRecord;
@@ -487,12 +616,27 @@ export class POSService {
         throw new Error("Sale record not found or access denied.");
       }
 
-      if (sale.status === "VOIDED" || sale.status === "REFUNDED") {
-        throw new Error(`This invoice has already been ${sale.status.toLowerCase()}.`);
+      if (sale.branchId !== input.branchId) {
+        throw new Error("This sale does not belong to the active branch.");
       }
 
-      // 1. Restore stock for all sold items
+      if (sale.status === "VOIDED" || sale.status === "REFUNDED" || sale.status === "PARTIALLY_REFUNDED" || sale.status === "HELD") {
+        throw new Error(`This invoice cannot be voided because its status is ${sale.status.toLowerCase()}.`);
+      }
+
+      // 1. Restore stock for all sold physical items (skip services & made-to-order)
+      const voidProducts = await tx.product.findMany({
+        where: { id: { in: sale.items.map((i) => i.productId) } },
+        select: { id: true, unit: true },
+      });
+      const voidUnitMap = new Map(voidProducts.map((p) => [p.id, (p.unit || "pcs").toLowerCase().trim()]));
+
       for (const item of sale.items) {
+        const unitLower = voidUnitMap.get(item.productId) || "pcs";
+        const isService = unitLower === "service" || unitLower === "session" || unitLower === "treatment" || unitLower === "hour" || unitLower === "job";
+        const isMadeToOrder = isService || unitLower === "portion" || unitLower === "plate" || unitLower === "cup" || unitLower === "glass";
+        if (isService || isMadeToOrder) continue;
+
         const inv = await tx.inventory.findUnique({
           where: {
             branchId_productId: {

@@ -17,12 +17,28 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       return NextResponse.json({ error: "Product not found." }, { status: 404 });
     }
 
+    const cleanSku = body.sku !== undefined ? (body.sku?.trim() || null) : existing.sku;
+    const cleanBarcode = body.barcode !== undefined ? (body.barcode?.trim() || null) : existing.barcode;
+
+    if (cleanSku && cleanSku !== existing.sku) {
+      const dup = await prisma.product.findFirst({ where: { businessId, sku: cleanSku, NOT: { id } } });
+      if (dup) {
+        return NextResponse.json({ error: "A product with this SKU already exists." }, { status: 400 });
+      }
+    }
+    if (cleanBarcode && cleanBarcode !== existing.barcode) {
+      const dup = await prisma.product.findFirst({ where: { businessId, barcode: cleanBarcode, NOT: { id } } });
+      if (dup) {
+        return NextResponse.json({ error: "A product with this barcode already exists." }, { status: 400 });
+      }
+    }
+
     const updated = await prisma.product.update({
       where: { id },
       data: {
-        name: body.name ?? existing.name,
-        sku: body.sku ?? existing.sku,
-        barcode: body.barcode ?? existing.barcode,
+        name: body.name ? body.name.trim() : existing.name,
+        sku: cleanSku,
+        barcode: cleanBarcode,
         categoryId: body.categoryId !== undefined ? body.categoryId : existing.categoryId,
         supplierId: body.supplierId !== undefined ? body.supplierId : existing.supplierId,
         costPrice: body.costPrice !== undefined ? parseFloat(body.costPrice) : existing.costPrice,

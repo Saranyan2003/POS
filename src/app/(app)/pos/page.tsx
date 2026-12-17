@@ -89,7 +89,7 @@ export default function POSTerminalPage() {
   // Fetch only held sales
   const refreshHeldSales = async () => {
     try {
-      const heldRes = await safeFetchJson("/api/pos/held-sales");
+      const heldRes = await safeFetchJson("/api/pos/hold");
       if (heldRes?.heldSales) setHeldSales(heldRes.heldSales);
     } catch (e) {
       console.error("Error refreshing held sales:", e);
@@ -105,7 +105,7 @@ export default function POSTerminalPage() {
           safeFetchJson("/api/products"),
           safeFetchJson("/api/categories"),
           safeFetchJson("/api/customers"),
-          safeFetchJson("/api/pos/held-sales"),
+          safeFetchJson("/api/pos/hold"),
           safeFetchJson("/api/auth/me"),
         ]);
 
@@ -131,8 +131,14 @@ export default function POSTerminalPage() {
     };
   }, []);
 
+  const hasMountedRef = useRef(false);
+
   // Filter products when search or category changes (debounced by 200ms)
   useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
     refreshProducts(debouncedSearch, selectedCategory);
   }, [debouncedSearch, selectedCategory]);
 
@@ -289,6 +295,8 @@ export default function POSTerminalPage() {
     return Math.min(rawSubtotal, Math.max(0, orderDiscount));
   }, [rawSubtotal, discountPercent, orderDiscount]);
 
+  const taxRate = Number(businessInfo?.defaultTaxRate) || 0;
+
   const totals = calculateOrderTotals(
     cart.map((i) => ({
       quantity: i.quantity,
@@ -297,7 +305,7 @@ export default function POSTerminalPage() {
       costPrice: i.costPrice,
     })),
     effectiveDiscount,
-    0
+    taxRate
   );
 
   // 1-Click Fast Checkout at Exact Price
@@ -317,7 +325,7 @@ export default function POSTerminalPage() {
       })),
       customerId: selectedCustomer?.id || null,
       orderDiscount: effectiveDiscount,
-      taxRatePercent: 0,
+      taxRatePercent: taxRate,
       payments: [
         {
           method: "CASH",
@@ -405,23 +413,32 @@ export default function POSTerminalPage() {
       if (!confirm("Overwrite current cart with this held sale?")) return;
     }
     try {
-      const res = await fetch(`/api/pos/held-sales?id=${sale.id}`);
+      const res = await fetch(`/api/pos/hold?id=${sale.id}`);
       const data = await res.json();
       if (data?.sale) {
         setCart(
-          data.sale.items.map((i: any) => ({
-            productId: i.productId,
-            name: i.productName || i.product?.name,
-            unitPrice: i.unitPrice,
-            costPrice: i.unitCost || 0,
-            quantity: i.quantity,
-            discount: i.discount || 0,
-            unit: i.product?.unit || "pcs",
-            stock: i.product?.inventory?.[0]?.quantity ?? 0,
-          }))
+          data.sale.items.map((i: any) => {
+            const prod = i.product;
+            const unit = prod?.unit || "pcs";
+            const isService = (prod && isServiceProduct(prod)) || isServiceUnit(unit);
+            const isMadeToOrder = (prod && isMadeToOrderProduct(prod)) || isMadeToOrderUnit(unit);
+            const branchStock = prod?.inventory?.[0]?.quantity ?? 0;
+            const isUnlimited = isService || isMadeToOrder || branchStock >= 9000;
+            return {
+              productId: i.productId,
+              name: i.productName && i.productName !== "Held Item" ? i.productName : prod?.name || "Item",
+              unitPrice: i.unitPrice,
+              costPrice: i.unitCost || 0,
+              quantity: i.quantity,
+              discount: i.discount || 0,
+              unit,
+              stock: isUnlimited ? 9999 : branchStock,
+            };
+          })
         );
         setSelectedCustomer(data.sale.customer || null);
         setShowHeldModal(false);
+        await fetch(`/api/pos/hold?id=${sale.id}`, { method: "DELETE" }).catch(() => {});
         refreshProducts();
         refreshHeldSales();
       }
@@ -789,6 +806,13 @@ export default function POSTerminalPage() {
             <div className="flex justify-between text-neutral-500 font-medium">
               <span>Discount Amount</span>
               <span className="font-bold text-emerald-700 font-mono">-{formatLKR(effectiveDiscount)}</span>
+            </div>
+          )}
+
+          {totals.taxAmount > 0 && (
+            <div className="flex justify-between text-neutral-500 font-medium">
+              <span>Tax ({taxRate}%)</span>
+              <span className="font-bold text-neutral-800 font-mono">+{formatLKR(totals.taxAmount)}</span>
             </div>
           )}
 

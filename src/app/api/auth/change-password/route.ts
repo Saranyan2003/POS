@@ -13,9 +13,9 @@ export async function POST(req: NextRequest) {
 
     const { currentPassword, newPassword, confirmPassword } = await req.json();
 
-    if (!newPassword || newPassword.length < 8) {
+    if (!currentPassword || !newPassword || newPassword.length < 8) {
       return NextResponse.json(
-        { error: "New password must be at least 8 characters long." },
+        { error: "Current password and a new password (at least 8 characters) are required." },
         { status: 400 }
       );
     }
@@ -35,12 +35,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "User record not found." }, { status: 404 });
     }
 
-    // If not first-time temp password, require verifying current password
-    if (!user.isTemporaryPassword && currentPassword) {
-      const isMatch = await verifyPassword(currentPassword, user.passwordHash);
-      if (!isMatch) {
-        return NextResponse.json({ error: "Current password is incorrect." }, { status: 400 });
-      }
+    // Always require the current password (temp password included) before rotating credentials
+    const isMatch = await verifyPassword(currentPassword, user.passwordHash);
+    if (!isMatch) {
+      return NextResponse.json({ error: "Current password is incorrect." }, { status: 400 });
     }
 
     // Hash new password and clear isTemporaryPassword flag

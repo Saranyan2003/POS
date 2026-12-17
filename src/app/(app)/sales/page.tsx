@@ -19,6 +19,7 @@ import { formatLKR } from "@/lib/currency";
 import { ThermalReceipt } from "@/components/receipts/ThermalReceipt";
 import { safeFetchJson } from "@/lib/utils";
 import DateRangeFilter from "@/components/common/DateRangeFilter";
+import { useDebounce } from "@/hooks/useDebounce";
 
 export default function SalesHistoryPage() {
   const [sales, setSales] = useState<any[]>([]);
@@ -26,6 +27,7 @@ export default function SalesHistoryPage() {
   const [activeUser, setActiveUser] = useState<any>(null);
   const [selectedBranchId, setSelectedBranchId] = useState<string>("ALL");
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebounce(search, 250);
   const [range, setRange] = useState("month");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -51,7 +53,7 @@ export default function SalesHistoryPage() {
 
   const loadSales = async (
     rangePreset = range,
-    searchStr = search,
+    searchStr = debouncedSearch,
     start = startDate,
     end = endDate,
     branch = selectedBranchId
@@ -65,20 +67,8 @@ export default function SalesHistoryPage() {
       if (end) queryParams.set("endDate", end);
       if (branch && branch !== "ALL") queryParams.set("branchId", branch);
 
-      const [data, meRes, bData] = await Promise.all([
-        safeFetchJson(`/api/sales?${queryParams.toString()}`),
-        safeFetchJson("/api/auth/me"),
-        safeFetchJson("/api/branches"),
-      ]);
-
+      const data = await safeFetchJson(`/api/sales?${queryParams.toString()}`);
       if (data?.sales) setSales(data.sales);
-      if (meRes?.user) {
-        setActiveUser(meRes.user);
-        if (meRes.user.business) setBusinessInfo(meRes.user.business);
-      }
-      if (bData?.branches) {
-        setBranches(bData.branches);
-      }
     } catch (e) {
       console.error(e);
     } finally {
@@ -86,9 +76,20 @@ export default function SalesHistoryPage() {
     }
   };
 
+  useEffect(() => {
+    Promise.all([safeFetchJson("/api/auth/me"), safeFetchJson("/api/branches")]).then(([meRes, bData]) => {
+      if (meRes?.user) {
+        setActiveUser(meRes.user);
+        if (meRes.user.business) setBusinessInfo(meRes.user.business);
+      }
+      if (bData?.branches) {
+        setBranches(bData.branches);
+      }
+    });
+  }, []);
+
   const handleBranchChange = (branchId: string) => {
     setSelectedBranchId(branchId);
-    loadSales(range, search, startDate, endDate, branchId);
   };
 
   const handleVoidSaleSubmit = async (e: React.FormEvent) => {
@@ -119,14 +120,13 @@ export default function SalesHistoryPage() {
   };
 
   useEffect(() => {
-    loadSales();
-  }, [search, range, startDate, endDate]);
+    loadSales(range, debouncedSearch, startDate, endDate, selectedBranchId);
+  }, [debouncedSearch, range, startDate, endDate, selectedBranchId]);
 
   const handleRangeChange = (preset: string, start: string, end: string) => {
     setRange(preset);
     setStartDate(start);
     setEndDate(end);
-    loadSales(preset, search, start, end, selectedBranchId);
   };
 
   const handlePrintReceipt = (sale: any) => {
@@ -188,7 +188,7 @@ export default function SalesHistoryPage() {
       }));
 
       const res = await fetch("/api/sales", {
-        method: "PATCH",
+        method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           saleId: selectedSaleForRefund.id,

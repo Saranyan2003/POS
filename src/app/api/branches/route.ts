@@ -67,6 +67,7 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
+    await TenantService.requireTenantContext();
     // Switch active branch context
     const body = await req.json();
     const { branchId } = body;
@@ -76,8 +77,11 @@ export async function PUT(req: NextRequest) {
     }
 
     const success = await setActiveBranch(branchId);
-    return NextResponse.json({ success, message: "Active branch switched successfully." });
+    if (!success) {
+      return NextResponse.json({ error: "You do not have access to switch to this branch." }, { status: 403 });
+    }
+    return NextResponse.json({ success: true, message: "Active branch switched successfully." });
   } catch (error: any) {
-    return NextResponse.json({ error: "Failed to switch branch." }, { status: 500 });
+    return NextResponse.json({ error: error.message || "Failed to switch branch." }, { status: 500 });
   }
 }

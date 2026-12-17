@@ -190,7 +190,7 @@ export default function BusinessesAdminPage() {
   };
 
   // Confirm Trial Update
-  const handleSaveTrial = async (isActivatePaid = false) => {
+  const handleSaveTrial = async (isActivatePaid = false, durationMonths = 12) => {
     if (!selectedBusiness) return;
     setActionProcessing(true);
     setActionError("");
@@ -198,7 +198,7 @@ export default function BusinessesAdminPage() {
     try {
       let body: any;
       if (isActivatePaid) {
-        body = { action: "ACTIVATE_PAID", durationMonths: 12 };
+        body = { action: "ACTIVATE_PAID", durationMonths };
       } else {
         body = {
           action: "SET_TRIAL",
@@ -668,19 +668,31 @@ export default function BusinessesAdminPage() {
 
               {/* Section 2: Convert to Paid Subscription */}
               <div className="pt-3 border-t border-neutral-200">
-                <div className="flex items-center justify-between p-3 bg-emerald-50 rounded-2xl border border-emerald-200">
+                <div className="p-3 bg-emerald-50 rounded-2xl border border-emerald-200 space-y-2.5">
                   <div>
-                    <p className="font-extrabold text-emerald-950 text-xs">Convert to Paid (Active)</p>
-                    <p className="text-[10px] text-neutral-600">Marks store as active for 1 full year.</p>
+                    <p className="font-extrabold text-emerald-950 text-xs">Option 2: Convert to Paid (Active)</p>
+                    <p className="text-[10px] text-neutral-600">
+                      Marks store as active for 1 month (30 days) or 1 full year (12 months).
+                    </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={actionProcessing}
-                    onClick={() => handleSaveTrial(true)}
-                    className="px-3.5 py-1.5 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold text-[11px] rounded-lg transition-colors cursor-pointer shadow-xs"
-                  >
-                    Activate Paid
-                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={actionProcessing}
+                      onClick={() => handleSaveTrial(true, 1)}
+                      className="flex-1 py-2 bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold text-[11px] rounded-xl transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
+                    >
+                      Activate Monthly (1 Mo)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionProcessing}
+                      onClick={() => handleSaveTrial(true, 12)}
+                      className="flex-1 py-2 bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold text-[11px] rounded-xl transition-colors cursor-pointer shadow-xs disabled:opacity-50"
+                    >
+                      Activate Yearly (1 Yr)
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

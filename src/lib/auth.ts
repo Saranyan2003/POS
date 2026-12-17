@@ -47,9 +47,10 @@ export async function createSession(
   });
 
   const cookieStore = await cookies();
+  const isHttps = process.env.APP_URL?.startsWith("https://") ?? false;
   cookieStore.set(SESSION_COOKIE_NAME, sessionToken, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: process.env.NODE_ENV === "production" && isHttps,
     sameSite: "lax",
     path: "/",
     expires: expiresAt,
@@ -68,25 +69,32 @@ export async function getSession(): Promise<UserSessionContext | null> {
 
     if (!token) return null;
 
-    const session = await prisma.session.findUnique({
-      where: { sessionToken: token },
-      include: {
-        user: {
-          include: {
-            userBusinesses: {
-              include: {
-                business: true,
+    let session;
+    try {
+      session = await prisma.session.findUnique({
+        where: { sessionToken: token },
+        include: {
+          user: {
+            include: {
+              userBusinesses: {
+                include: {
+                  business: true,
+                },
               },
-            },
-            userBranches: {
-              include: {
-                branch: true,
+              userBranches: {
+                include: {
+                  branch: true,
+                },
               },
             },
           },
         },
-      },
-    });
+      });
+    } catch (error) {
+      // Genuine database error — do not silently sign the user out
+      console.error("Session lookup database error:", error);
+      throw error;
+    }
 
     if (!session || session.expiresAt < new Date()) {
       if (session) {
@@ -145,8 +153,9 @@ export async function getSession(): Promise<UserSessionContext | null> {
       isTemporaryPassword: user.isTemporaryPassword,
     };
   } catch (error) {
-    console.error("Error retrieving session:", error);
-    return null;
+    // Re-throw genuine errors; only return null for explicit "no valid session" cases above
+    console.error("Session error:", error);
+    throw error;
   }
 }
 
@@ -175,6 +184,33 @@ export async function setActiveBranch(branchId: string): Promise<boolean> {
     const cookieStore = await cookies();
     const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
     if (!token) return false;
+
+    const session = await prisma.session.findUnique({
+      where: { sessionToken: token },
+    });
+    if (!session || !session.userId) return false;
+
+    const branch = await prisma.branch.findUnique({ where: { id: branchId } });
+    if (!branch || !branch.isActive || branch.businessId !== session.activeBusinessId) return false;
+
+    // Enforce branch assignment for non-owner staff if they have specific branch assignments
+    const [userBusiness, userBranches] = await Promise.all([
+      session.activeBusinessId
+        ? prisma.userBusiness.findUnique({
+            where: { userId_businessId: { userId: session.userId, businessId: session.activeBusinessId } },
+            select: { role: true, isOwner: true },
+          })
+        : null,
+      prisma.userBranch.findMany({
+        where: { userId: session.userId, branch: { businessId: session.activeBusinessId || undefined } },
+        select: { branchId: true },
+      }),
+    ]);
+
+    const isOwner = userBusiness?.isOwner || userBusiness?.role === "BUSINESS_OWNER";
+    if (!isOwner && userBranches.length > 0 && !userBranches.some((ub) => ub.branchId === branchId)) {
+      return false;
+    }
 
     await prisma.session.update({
       where: { sessionToken: token },

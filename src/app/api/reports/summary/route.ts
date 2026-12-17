@@ -2,10 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { TenantService } from "@/services/tenant.service";
 import { prisma } from "@/lib/db";
 import { parseDateRange } from "@/lib/date-utils";
+import { hasPermission } from "@/lib/permissions";
 
 export async function GET(req: NextRequest) {
   try {
-    const { businessId, branchId } = await TenantService.requireTenantContext("canViewReports");
+    const { businessId, branchId, role } = await TenantService.requireTenantContext("canViewReports");
+    const canViewProfit = hasPermission(role, "canViewProfitEstimates");
     const { searchParams } = new URL(req.url);
     const range = searchParams.get("range") || "month";
     const customStart = searchParams.get("startDate");
@@ -39,17 +41,18 @@ export async function GET(req: NextRequest) {
         }
       : {};
 
-    // 1. Fetch Sales in Date Range (scoped by target branch)
+    // 1. Fetch Sales in Date Range (scoped by target branch, including partially refunded sales)
     const sales = await prisma.sale.findMany({
       where: {
         businessId,
         ...(targetBranchId ? { branchId: targetBranchId } : {}),
-        status: "COMPLETED",
+        status: { in: ["COMPLETED", "PARTIALLY_REFUNDED"] },
         ...dateFilterSales,
       },
       include: {
         items: true,
         payments: true,
+        returns: { select: { refundAmount: true } },
       },
     });
 
@@ -62,7 +65,11 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    const totalRevenue = sales.reduce((sum, s) => sum + s.total, 0);
+    const totalRefundedOnPartial = sales.reduce(
+      (sum, s) => sum + s.returns.reduce((rSum, r) => rSum + r.refundAmount, 0),
+      0
+    );
+    const totalRevenue = Math.max(0, sales.reduce((sum, s) => sum + s.total, 0) - totalRefundedOnPartial);
     const totalCostOfGoods = sales.reduce((sum, s) => sum + (s.totalCost || 0), 0);
     const totalGrossProfit = totalRevenue - totalCostOfGoods;
     const totalDiscounts = sales.reduce((sum, s) => sum + s.discount, 0);
@@ -108,21 +115,26 @@ export async function GET(req: NextRequest) {
     let outOfStockCount = 0;
 
     for (const p of allProductsWithInventory) {
-      const qty = p.inventory[0]?.quantity ?? 0;
+      const qty = p.inventory.reduce((sum, inv) => sum + (inv.quantity || 0), 0);
+      const unitLower = (p.unit || "pcs").toLowerCase().trim();
+      const isServiceOrMto = ["service", "session", "treatment", "hour", "job", "portion", "plate", "cup", "glass"].includes(unitLower);
+
       totalStockUnits += qty;
       totalInventoryValue += qty * p.costPrice;
-      if (qty <= 0) outOfStockCount++;
-      else if (qty <= p.minStockLevel) lowStockCount++;
+      if (!isServiceOrMto) {
+        if (qty <= 0) outOfStockCount++;
+        else if (qty <= p.minStockLevel) lowStockCount++;
+      }
     }
 
-    // 6. Customer Receivables & Supplier Payables
+    // 6. Customer Receivables & Supplier Payables (scoped by branch if selected)
     const [customers, suppliers] = await Promise.all([
       prisma.customer.findMany({
-        where: { businessId },
+        where: { businessId, ...(targetBranchId ? { branchId: targetBranchId } : {}) },
         select: { creditBalance: true },
       }),
       prisma.supplier.findMany({
-        where: { businessId },
+        where: { businessId, ...(targetBranchId ? { branchId: targetBranchId } : {}) },
         select: { outstandingBalance: true },
       }),
     ]);
@@ -138,15 +150,18 @@ export async function GET(req: NextRequest) {
         activeBranchId: targetBranchId || null,
         startDate: startDate ? startDate.toISOString() : null,
         endDate: endDate ? endDate.toISOString() : null,
+        canViewProfitEstimates: canViewProfit,
         totalSalesCount: sales.length,
         totalRevenue,
-        totalCostOfGoods,
-        totalGrossProfit,
-        grossMarginPercent: totalRevenue > 0 ? ((totalGrossProfit / totalRevenue) * 100).toFixed(1) : "0.0",
+        totalCostOfGoods: canViewProfit ? totalCostOfGoods : null,
+        totalGrossProfit: canViewProfit ? totalGrossProfit : null,
+        grossMarginPercent: canViewProfit
+          ? (totalRevenue > 0 ? ((totalGrossProfit / totalRevenue) * 100).toFixed(1) : "0.0")
+          : null,
         totalDiscounts,
         totalTax,
         totalExpenses,
-        estimatedNetProfit,
+        estimatedNetProfit: canViewProfit ? estimatedNetProfit : null,
         totalCustomerReceivables,
         totalSupplierPayables,
         paymentBreakdown,

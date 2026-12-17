@@ -71,27 +71,28 @@ export default function SuppliersPage() {
   const [invoicesStartDate, setInvoicesStartDate] = useState("");
   const [invoicesEndDate, setInvoicesEndDate] = useState("");
 
+  useEffect(() => {
+    Promise.all([safeFetchJson("/api/auth/me"), safeFetchJson("/api/branches")]).then(([meData, bData]) => {
+      if (meData?.user) {
+        setActiveUser(meData.user);
+      }
+      if (bData?.branches) {
+        setBranches(bData.branches);
+      }
+    });
+  }, []);
+
   const loadSuppliers = async (branch = selectedBranchId) => {
     setLoading(true);
     try {
       const url = new URL("/api/suppliers", window.location.origin);
       if (branch && branch !== "ALL") url.searchParams.set("branchId", branch);
 
-      const [data, meData, bData] = await Promise.all([
-        safeFetchJson(url.toString()),
-        safeFetchJson("/api/auth/me"),
-        safeFetchJson("/api/branches"),
-      ]);
+      const data = await safeFetchJson(url.toString());
 
       if (data?.suppliers) {
         setSuppliers(data.suppliers);
         setTotalPayables(data.totalOutstandingPayables || 0);
-      }
-      if (meData?.user) {
-        setActiveUser(meData.user);
-      }
-      if (bData?.branches) {
-        setBranches(bData.branches);
       }
     } catch (e) {
       console.error(e);

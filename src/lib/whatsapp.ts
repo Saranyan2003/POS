@@ -59,3 +59,10 @@ export function openWhatsAppAppDirect(phone: string, message: string = "") {
   const uri = getWhatsAppAppUri(phone, message);
   window.location.href = uri;
 }
+
+/**
+ * Alias for openWhatsAppWebDirect — opens WhatsApp Web in a new tab on user gesture.
+ */
+export function openWhatsAppInstant(phone: string, message: string = "") {
+  return openWhatsAppWebDirect(phone, message);
+}
