@@ -128,7 +128,7 @@ If your cPanel has **Setup Node.js App** (Node 20+):
      - **Application mode:** `Production`
      - **Application root:** `pos`
      - **Application URL:** `yourdomain.com`
-     - **Startup file:** `node_modules/next/dist/bin/next` *(or run `npm start`)*
+     - **Startup file:** `server.js`
 4. **Install & Build (in cPanel → Terminal):**
    ```bash
    cd ~/pos
